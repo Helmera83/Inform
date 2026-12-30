@@ -1,5 +1,5 @@
-import {useState, type FormEvent, type KeyboardEvent} from 'react';
-import {Loader2, Plus, X} from 'lucide-react';
+import {useRef, useState, type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent} from 'react';
+import {Loader2, Plus, Upload, X} from 'lucide-react';
 
 interface SuggestedFeed {
   name: string;
@@ -18,6 +18,7 @@ interface AddFeedModalProps {
   existingUrls: string[];
   existingTopics: string[];
   onAdd: (url: string, topics: string[]) => Promise<void>;
+  onUploadXml: (file: File, topics: string[]) => Promise<void>;
   onClose: () => void;
 }
 
@@ -41,12 +42,21 @@ function mergeUniqueTopics(base: string[], additions: string[]): string[] {
   return next;
 }
 
-export function AddFeedModal({existingUrls, existingTopics, onAdd, onClose}: AddFeedModalProps) {
+export function AddFeedModal({
+  existingUrls,
+  existingTopics,
+  onAdd,
+  onUploadXml,
+  onClose,
+}: AddFeedModalProps) {
   const [url, setUrl] = useState('');
   const [topicInput, setTopicInput] = useState('');
   const [topics, setTopics] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingXml, setUploadingXml] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const commitTopicInput = (rawValue?: string): string[] => {
     const parsed = normalizeTopics(rawValue ?? topicInput);
@@ -123,6 +133,36 @@ export function AddFeedModal({existingUrls, existingTopics, onAdd, onClose}: Add
     }
   };
 
+  const processXmlFile = async (file: File) => {
+    const finalTopics = commitTopicInput();
+    setUploadingXml(true);
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onUploadXml(file, finalTopics);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to import this XML file.');
+    } finally {
+      setUploadingXml(false);
+      setSubmitting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) void processXmlFile(file);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (submitting) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processXmlFile(file);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
@@ -133,7 +173,7 @@ export function AddFeedModal({existingUrls, existingTopics, onAdd, onClose}: Add
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-zinc-800">
           <div>
             <h2 id="add-feed-title" className="font-editorial text-2xl font-black tracking-tight">
@@ -277,6 +317,51 @@ export function AddFeedModal({existingUrls, existingTopics, onAdd, onClose}: Add
             </button>
           </div>
         </form>
+
+        <div className="mt-5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!submitting) setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-5 text-center transition-colors ${
+              isDragging
+                ? 'border-red-600 bg-red-600/5 dark:border-red-500 dark:bg-red-500/10'
+                : 'border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950/60'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xml,.rss,.atom,.opml,application/xml,text/xml,text/x-opml"
+              onChange={handleFileChange}
+              disabled={submitting}
+              className="hidden"
+              aria-label="Upload XML feed or OPML file"
+            />
+            <div className="flex items-center gap-2 text-xs font-bold text-zinc-900 dark:text-zinc-100">
+              {uploadingXml ? (
+                <Loader2 className="h-4 w-4 animate-spin text-red-600 dark:text-red-400" aria-hidden="true" />
+              ) : (
+                <Upload className="h-4 w-4 text-red-600 dark:text-red-400" aria-hidden="true" />
+              )}
+              <span>{uploadingXml ? 'Importing XML…' : 'Upload XML File'}</span>
+            </div>
+            <p className="mt-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+              Drop an RSS, Atom, or OPML file here to import locally.
+            </p>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => fileInputRef.current?.click()}
+              className="mt-3 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-bold text-zinc-900 hover:bg-zinc-100 disabled:opacity-50 transition-colors cursor-pointer dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+            >
+              Choose XML File
+            </button>
+          </div>
+        </div>
 
         <div className="mt-6 border-t border-zinc-200 pt-4 dark:border-zinc-800">
           <p className="text-xs font-bold text-zinc-600 dark:text-zinc-400">

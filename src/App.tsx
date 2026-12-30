@@ -40,6 +40,7 @@ import {ArticleReader} from './components/ArticleReader';
 import {AddFeedModal} from './components/AddFeedModal';
 import {FeedsManager} from './components/FeedsManager';
 import {PWAInstallButton} from './components/PWAInstallButton';
+import {parseUploadedXml} from './lib/xmlImport';
 
 interface ApiRssResponse {
   title: string;
@@ -181,7 +182,17 @@ export default function App() {
   const fetchFeedFromServer = useCallback(
     async (feed: FeedSource): Promise<{updatedFeed: FeedSource; fetchedArticles: Article[]}> => {
       const response = await fetch(`/api/rss?url=${encodeURIComponent(feed.url)}`);
-      const payload = (await response.json()) as ApiRssResponse;
+      const rawText = await response.text();
+      let payload: ApiRssResponse | null = null;
+      try {
+        payload = JSON.parse(rawText) as ApiRssResponse;
+      } catch {
+        throw new Error(
+          response.status === 404
+            ? 'The feed proxy endpoint (/api/rss) was not found on this deployment. Redeploy with the /api serverless functions included.'
+            : `Unexpected response from feed service (HTTP ${response.status}).`
+        );
+      }
       if (!response.ok || payload.error) {
         throw new Error(payload.error || 'Failed to load feed.');
       }
@@ -282,7 +293,7 @@ export default function App() {
         if (!quiet) showTransientNotice('You are offline — showing your cached edition.');
         return;
       }
-      const remoteFeeds = targetFeeds.filter((f) => !f.isBuiltIn);
+      const remoteFeeds = targetFeeds.filter((f) => !f.isBuiltIn && !f.url.startsWith('xml://'));
       if (remoteFeeds.length === 0) return;
 
       setIsRefreshingAll(true);
@@ -481,6 +492,151 @@ export default function App() {
     await refreshStorageEstimate();
   };
 
+  const handleUploadXml = async (file: File, topics: string[]) => {
+    const MAX_XML_BYTES = 5_000_000;
+    if (file.size > MAX_XML_BYTES) {
+      throw new Error('XML file is too large (maximum 5 MB).');
+    }
+
+    const xmlText = await file.text();
+    const parsed = parseUploadedXml(xmlText, file.name);
+
+    const mergeUserTopics = (incomingTopics: string[]) => {
+      if (incomingTopics.length === 0) return;
+      setUserTopics((prev) => {
+        const seen = new Set(prev.map((t) => t.toLowerCase()));
+        const next = [...prev];
+        for (const topic of incomingTopics) {
+          if (!seen.has(topic.toLowerCase())) {
+            seen.add(topic.toLowerCase());
+            next.push(topic);
+          }
+        }
+        void setMeta('userTopics', next);
+        return next;
+      });
+    };
+
+    if (parsed.kind === 'feed') {
+      const nowIso = new Date().toISOString();
+      const feedId = `feed-xml-${Date.now().toString(36)}`;
+      const primaryTopic = topics[0] || 'Uploaded';
+      const newFeed: FeedSource = {
+        id: feedId,
+        name: parsed.title,
+        url: `xml://${file.name}`,
+        siteUrl: parsed.siteUrl,
+        category: primaryTopic,
+        topics,
+        description: parsed.description,
+        lastFetchedAt: nowIso,
+      };
+
+      const mappedArticles: Article[] = parsed.articles.map((item) => ({
+        id: item.id,
+        feedId,
+        feedName: newFeed.name,
+        category: topics[0] || item.categories[0] || primaryTopic,
+        title: item.title,
+        link: item.link,
+        author: item.author || newFeed.name,
+        publishedAt: item.publishedAt,
+        excerpt: item.excerpt,
+        contentHtml: item.contentHtml,
+        imageUrl: item.imageUrl,
+        coverSpec: item.imageUrl
+          ? undefined
+          : buildFallbackCoverSpec(item.title, topics[0] || item.categories[0] || primaryTopic),
+        categories: Array.from(new Set([...topics, ...item.categories])),
+        readTimeMinutes: item.readTimeMinutes,
+        isOfflineCached: true,
+        offlineCachedAt: nowIso,
+      }));
+
+      mergeUserTopics(topics);
+
+      setFeeds((prev) => {
+        const next = [...prev, newFeed];
+        void saveFeeds(next);
+        return next;
+      });
+      setArticles((prev) => {
+        const merged = mergeArticles(prev, mappedArticles);
+        void saveArticles(merged);
+        return merged;
+      });
+      if (navigator.onLine) {
+        void hydrateMissingImages(mappedArticles);
+      }
+      setActiveSection('latest');
+      setActiveCategory('All');
+      showTransientNotice(
+        `Imported ${mappedArticles.length} ${mappedArticles.length === 1 ? 'story' : 'stories'} from ${file.name}.`
+      );
+      await refreshStorageEstimate();
+      return;
+    }
+
+    // OPML subscription list
+    const existingLower = new Set(feeds.map((f) => f.url.toLowerCase()));
+    const candidates = parsed.feeds.filter((entry) => !existingLower.has(entry.url.toLowerCase()));
+    if (candidates.length === 0) {
+      throw new Error('All feeds in this OPML file are already in your subscriptions.');
+    }
+
+    mergeUserTopics(topics);
+
+    const limited = candidates.slice(0, 20);
+    const addedFeeds: FeedSource[] = [];
+    const incomingArticles: Article[] = [];
+
+    await Promise.all(
+      limited.map(async (entry, idx) => {
+        const primaryTopic = topics[0] || entry.folder || 'General';
+        const draft: FeedSource = {
+          id: `feed-opml-${Date.now().toString(36)}-${idx}`,
+          name: entry.title,
+          url: entry.url,
+          siteUrl: entry.siteUrl || entry.url,
+          category: primaryTopic,
+          topics,
+        };
+        try {
+          const {updatedFeed, fetchedArticles} = await fetchFeedFromServer(draft);
+          addedFeeds.push({...updatedFeed, name: updatedFeed.name || entry.title, topics});
+          incomingArticles.push(...fetchedArticles);
+        } catch (err) {
+          addedFeeds.push({
+            ...draft,
+            lastError: err instanceof Error ? err.message : 'Unable to reach feed.',
+          });
+        }
+      })
+    );
+
+    setFeeds((prev) => {
+      const next = [...prev, ...addedFeeds];
+      void saveFeeds(next);
+      return next;
+    });
+    if (incomingArticles.length > 0) {
+      setArticles((prev) => {
+        const merged = mergeArticles(prev, incomingArticles);
+        void saveArticles(merged);
+        return merged;
+      });
+      void hydrateMissingImages(incomingArticles);
+    }
+
+    setActiveSection('latest');
+    setActiveCategory('All');
+    const syncedCount = addedFeeds.filter((f) => !f.lastError).length;
+    showTransientNotice(
+      `Imported ${addedFeeds.length} ${addedFeeds.length === 1 ? 'feed' : 'feeds'} from ${file.name}${syncedCount < addedFeeds.length ? ` (${syncedCount} synced)` : ''}.`
+    );
+    await refreshStorageEstimate();
+  };
+
   const handleRemoveFeed = (feedId: string) => {
     setFeeds((prev) => {
       const next = prev.filter((f) => f.id !== feedId);
@@ -557,7 +713,17 @@ export default function App() {
           category: article.category,
         }),
       });
-      const data = (await response.json()) as {spec?: CoverArtworkSpec; error?: string};
+      const rawText = await response.text();
+      let data: {spec?: CoverArtworkSpec; error?: string} | null = null;
+      try {
+        data = JSON.parse(rawText) as {spec?: CoverArtworkSpec; error?: string};
+      } catch {
+        throw new Error(
+          response.status === 404
+            ? 'Cover generator endpoint (/api/generate-cover) was not found on this deployment.'
+            : `Unexpected response from cover service (HTTP ${response.status}).`
+        );
+      }
       if (!response.ok || !data.spec) {
         throw new Error(data.error || 'Could not generate cover artwork.');
       }
@@ -846,6 +1012,7 @@ export default function App() {
             onRemoveFeed={handleRemoveFeed}
             onClearOffline={handleClearOffline}
             onOpenAddFeed={() => setShowAddFeedModal(true)}
+            onUploadXml={handleUploadXml}
           />
         ) : (
           <div className="mx-auto max-w-[1280px] px-6 pb-24">
@@ -1647,6 +1814,7 @@ export default function App() {
           existingUrls={feeds.map((f) => f.url)}
           existingTopics={userTopics}
           onAdd={handleAddFeed}
+          onUploadXml={handleUploadXml}
           onClose={() => setShowAddFeedModal(false)}
         />
       )}

@@ -1,4 +1,5 @@
-import {RefreshCw, Trash2} from 'lucide-react';
+import {useRef, useState, type ChangeEvent} from 'react';
+import {RefreshCw, Trash2, Upload} from 'lucide-react';
 import type {FeedSource} from '../types';
 import {formatRelativeDate} from '../lib/coverArt';
 
@@ -14,6 +15,7 @@ interface FeedsManagerProps {
   onRemoveFeed: (feedId: string) => void;
   onClearOffline: () => Promise<void>;
   onOpenAddFeed: () => void;
+  onUploadXml: (file: File, topics: string[]) => Promise<void>;
 }
 
 function formatBytes(bytes: number | null): string {
@@ -34,7 +36,27 @@ export function FeedsManager({
   onRemoveFeed,
   onClearOffline,
   onOpenAddFeed,
+  onUploadXml,
 }: FeedsManagerProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadingXml, setUploadingXml] = useState(false);
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setUploadError(null);
+    setUploadingXml(true);
+    void onUploadXml(file, [])
+      .catch((err) => {
+        setUploadError(err instanceof Error ? err.message : 'Unable to import this XML file.');
+      })
+      .finally(() => {
+        setUploadingXml(false);
+      });
+  };
+
   return (
     <section className="mx-auto max-w-[1280px] px-6 py-10">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b-2 border-zinc-950 pb-6 dark:border-zinc-50">
@@ -47,7 +69,24 @@ export function FeedsManager({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xml,.rss,.atom,.opml,application/xml,text/xml,text/x-opml"
+            onChange={handleFileChange}
+            className="hidden"
+            aria-label="Upload XML feed or OPML file"
+          />
+          <button
+            type="button"
+            disabled={uploadingXml}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-xs font-bold text-zinc-950 hover:bg-zinc-100 transition-colors disabled:opacity-60 cursor-pointer dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 dark:hover:bg-zinc-800"
+          >
+            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{uploadingXml ? 'Importing…' : 'Upload XML'}</span>
+          </button>
           <button
             type="button"
             onClick={() => void onRefreshAll()}
@@ -66,6 +105,15 @@ export function FeedsManager({
           </button>
         </div>
       </div>
+
+      {uploadError && (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg border border-red-500/30 bg-red-600/5 px-4 py-2.5 text-xs font-semibold text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400"
+        >
+          {uploadError}
+        </p>
+      )}
 
       {/* Offline Archive Summary Row */}
       <div className="grid gap-6 border-b border-zinc-200 py-7 sm:grid-cols-3 dark:border-zinc-800">
@@ -126,7 +174,11 @@ export function FeedsManager({
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
                   <span className="truncate max-w-md font-mono text-[11px]">
-                    {feed.isBuiltIn ? 'Built-in offline starter edition' : feed.url}
+                    {feed.url.startsWith('xml://')
+                      ? `Uploaded XML · ${feed.url.slice(6)}`
+                      : feed.isBuiltIn
+                        ? 'Built-in offline starter edition'
+                        : feed.url}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums font-semibold text-zinc-700 dark:text-zinc-300">
@@ -147,7 +199,7 @@ export function FeedsManager({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {!feed.isBuiltIn && (
+                {!feed.isBuiltIn && !feed.url.startsWith('xml://') && (
                   <button
                     type="button"
                     onClick={() => void onRefreshFeed(feed)}
