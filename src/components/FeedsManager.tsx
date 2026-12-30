@@ -150,7 +150,17 @@ export function FeedsManager({
 
       {/* Subscriptions List */}
       <div className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">
-        {feeds.map((feed) => {
+        {feeds.length === 0 ? (
+          <div className="py-16 text-center">
+            <h2 className="font-editorial text-2xl font-black text-zinc-950 dark:text-zinc-50">
+              No publications yet
+            </h2>
+            <p className="mt-1.5 text-sm font-medium text-zinc-500 dark:text-zinc-400">
+              Add an RSS feed URL or upload an XML file to build your reading list.
+            </p>
+          </div>
+        ) : (
+          feeds.map((feed) => {
           const count = articleCounts[feed.id] ?? 0;
           const isRefreshing = refreshingFeedId === feed.id;
           return (
@@ -225,7 +235,8 @@ export function FeedsManager({
               </div>
             </div>
           );
-        })}
+        })
+        )}
       </div>
     </section>
   );

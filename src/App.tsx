@@ -19,7 +19,7 @@ import type {
   ReaderFontSize,
   ThemeMode,
 } from './types';
-import {DEFAULT_FEEDS, PLACEHOLDER_FEED_ID} from './lib/seedData';
+import {PRELOADED_FEED_IDS} from './lib/seedData';
 import {
   clearOfflineCache,
   deleteArticlesByFeed,
@@ -92,7 +92,7 @@ export default function App() {
     return 'md';
   });
 
-  const [feeds, setFeeds] = useState<FeedSource[]>(DEFAULT_FEEDS);
+  const [feeds, setFeeds] = useState<FeedSource[]>([]);
   const [articles, setArticles] = useState<Article[]>([]);
   const [hydrated, setHydrated] = useState(false);
 
@@ -351,41 +351,39 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [storedFeeds, storedArticles, seededFlag, storedTopics] = await Promise.all([
+      const [storedFeeds, storedArticles, storedTopics] = await Promise.all([
         loadFeeds(),
         loadArticles(),
-        getMeta<boolean>('seededV1'),
         getMeta<string[]>('userTopics'),
       ]);
 
       if (!active) return;
 
-      const hasPlaceholderFeed = storedFeeds.some(
-        (f) => f.id === PLACEHOLDER_FEED_ID || f.isBuiltIn
-      );
-      const hasPlaceholderArticles = storedArticles.some((a) => a.feedId === PLACEHOLDER_FEED_ID);
-
-      if (hasPlaceholderFeed || hasPlaceholderArticles) {
-        await purgeFeedAndArticles(PLACEHOLDER_FEED_ID);
+      const preloadedSet = new Set<string>(PRELOADED_FEED_IDS);
+      const feedsToPurge = new Set<string>();
+      for (const feed of storedFeeds) {
+        if (preloadedSet.has(feed.id) || feed.isBuiltIn) {
+          feedsToPurge.add(feed.id);
+        }
+      }
+      for (const article of storedArticles) {
+        if (preloadedSet.has(article.feedId)) {
+          feedsToPurge.add(article.feedId);
+        }
       }
 
-      const cleanedStoredFeeds = storedFeeds.filter(
-        (f) => f.id !== PLACEHOLDER_FEED_ID && !f.isBuiltIn
-      );
-      const cleanedStoredArticles = storedArticles.filter(
-        (a) => a.feedId !== PLACEHOLDER_FEED_ID
-      );
+      if (feedsToPurge.size > 0) {
+        await Promise.all(
+          Array.from(feedsToPurge).map((feedId) => purgeFeedAndArticles(feedId))
+        );
+      }
 
-      let initialFeeds = cleanedStoredFeeds.length > 0 ? cleanedStoredFeeds : DEFAULT_FEEDS;
-      const initialArticles = cleanedStoredArticles;
+      const initialFeeds = storedFeeds.filter(
+        (f) => !preloadedSet.has(f.id) && !f.isBuiltIn
+      );
+      const initialArticles = storedArticles.filter((a) => !preloadedSet.has(a.feedId));
 
-      if (!seededFlag) {
-        initialFeeds = DEFAULT_FEEDS;
-        await Promise.all([
-          saveFeeds(initialFeeds),
-          setMeta('seededV1', true),
-        ]);
-      } else if (cleanedStoredFeeds.length === 0) {
+      if (feedsToPurge.size > 0) {
         await saveFeeds(initialFeeds);
       }
 
@@ -397,7 +395,7 @@ export default function App() {
       setHydrated(true);
       await refreshStorageEstimate();
 
-      if (navigator.onLine) {
+      if (navigator.onLine && initialFeeds.length > 0) {
         void refreshAllFeeds(initialFeeds, true);
       }
     })();
@@ -1415,7 +1413,9 @@ export default function App() {
                       {searchQuery || activeFilterCount > 0 || activeCategory !== 'All'
                         ? 'Try adjusting or clearing your active filters to see more stories.'
                         : activeSection === 'latest'
-                          ? 'Add an RSS feed or refresh your subscriptions to pull in live stories.'
+                          ? feeds.length === 0
+                            ? 'Add an RSS feed or upload an XML file to start reading.'
+                            : 'Refresh your subscriptions or add another feed to pull in live stories.'
                           : 'Open any story from the front page and bookmark or save it offline.'}
                     </p>
                     <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
@@ -1441,14 +1441,16 @@ export default function App() {
                           >
                             Add Feed
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void refreshAllFeeds(feeds)}
-                            disabled={isRefreshingAll}
-                            className="rounded-lg border border-zinc-300 px-5 py-2.5 text-xs font-bold text-zinc-900 hover:bg-zinc-100 transition-colors disabled:opacity-50 cursor-pointer dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-800"
-                          >
-                            Refresh Feeds
-                          </button>
+                          {feeds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void refreshAllFeeds(feeds)}
+                              disabled={isRefreshingAll}
+                              className="rounded-lg border border-zinc-300 px-5 py-2.5 text-xs font-bold text-zinc-900 hover:bg-zinc-100 transition-colors disabled:opacity-50 cursor-pointer dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                            >
+                              Refresh Feeds
+                            </button>
+                          )}
                         </>
                       ) : (
                         <button
