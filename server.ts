@@ -742,6 +742,17 @@ async function start() {
       }
     });
 
+    app.get('/dev-sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(
+        `self.addEventListener('install',()=>self.skipWaiting());` +
+          `self.addEventListener('activate',(e)=>e.waitUntil(` +
+          `caches.keys().then((ks)=>Promise.all(ks.filter((k)=>k.startsWith('workbox-')).map((k)=>caches.delete(k))))` +
+          `.then(()=>self.registration.unregister())));`
+      );
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname);
