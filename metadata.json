@@ -1,0 +1,6 @@
+{
+  "name": "Folio Magazine RSS Reader",
+  "description": "An editorial magazine-style RSS feed reader with clean typography, hero photography, AI-art-directed cover artwork, dark mode, and offline reading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
